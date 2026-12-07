@@ -2,8 +2,59 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/../Shared/helpers.sh"
+
 # Install system packages and configure system-wide Fedora services.
 readonly FEDORA_VERSION="$(rpm -E %fedora)"
+
+configure_dnf() {
+    log_info "Configuring DNF..."
+
+    # Check if already configured
+    if grep -q "^installonly_limit=3" /etc/dnf/dnf.conf 2>/dev/null && \
+       grep -q "^max_parallel_downloads=15" /etc/dnf/dnf.conf 2>/dev/null && \
+       grep -q "^defaultyes=True" /etc/dnf/dnf.conf 2>/dev/null; then
+        log_ok "DNF already configured. Skipping."
+        return 0
+    fi
+
+    sudo cp /etc/dnf/dnf.conf "/etc/dnf/dnf.conf.bak.$(date +%Y%m%d%H%M%S)"
+
+    # Use Python to safely update only the requested keys while preserving existing config
+    sudo python3 - <<'PYEOF'
+import configparser
+import os
+
+conf_path = "/etc/dnf/dnf.conf"
+
+# Read existing config, preserving case
+config = configparser.ConfigParser()
+config.optionxform = str
+config.read(conf_path)
+
+# Ensure [main] section exists
+if not config.has_section("main"):
+    config.add_section("main")
+
+# Update only the requested settings
+updates = {
+    "installonly_limit": "3",
+    "max_parallel_downloads": "15",
+    "defaultyes": "True"
+}
+
+for key, value in updates.items():
+    config.set("main", key, value)
+
+# Write back
+with open(conf_path, "w") as f:
+    config.write(f)
+
+PYEOF
+
+    log_ok "DNF configuration updated safely."
+}
 
 # 1. Install and configure snapper, then create the initial snapshot.
 sudo dnf -y install snapper
@@ -11,6 +62,8 @@ sudo snapper -c root create-config /
 sudo systemctl enable --now snapper-timeline.timer
 sudo systemctl enable --now snapper-cleanup.timer
 sudo snapper -c root create -d "Initial snapshot of root filesystem"
+
+configure_dnf
 
 # 2. Add and enable third-party repositories.
 printf "\n==> Enable RPM Fusion (free and nonfree)\n"
